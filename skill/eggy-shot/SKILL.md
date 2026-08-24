@@ -20,7 +20,7 @@ eggy-shot [选项]
   -o, --output <path>    输出 PNG 路径
       --stdout           PNG 字节写 stdout
       --json             输出机器可读 JSON
-      --minimized <skip|auto|restore>   默认 skip：屏幕外恢复截图（不打开窗口）
+      --minimized <skip|auto|restore>   默认 skip：只读缓存帧（不恢复窗口）
       --wait-ms <ms>     等待渲染超时，默认 300；实际至少轮询 1000ms
   -i, --interactive      交互菜单
   -h, --help             帮助
@@ -31,10 +31,10 @@ eggy-shot [选项]
 
 ## 行为要点
 
-- **最小化也能不打开窗口截图（默认）**：默认 `--minimized skip` 把最小化窗口临时挪到**屏幕外**恢复渲染再截图，窗口从不出现在屏幕可见区，截图后自动还原最小化与原始位置。
+- **最小化也能不打开窗口截图（默认）**：默认 `--minimized skip` 只使用 DWM 缩略图和 `PrintWindow` 缓存帧，**全程不恢复窗口、不改动窗口状态、不抢焦点**。预算内没有可用帧时返回最近帧并标记 `unstable=true`，不会隐式呼出窗口。
 - **轮询等待渲染就绪**：工具在 `--wait-ms` 预算（默认至少 1 秒）内反复捕获，直至画面非黑非白；始终只有纯色帧时，JSON 标 `unstable=true`。
 - **屏幕内恢复（opt-in）**：`--minimized auto/restore` 让最小化窗口在屏幕内恢复 → 截图 → 还原（会呼出窗口），仅用于需要窗口真实可见的场景。
-- **Agent 模式**：推荐 `eggy-shot --stdout --json --pid <pid> > shot.png 2> meta.json`，然后读取 meta.json 检查 `success`、`unstable`、`nonblack_ratio` 三项。
+- **Agent 模式**：推荐 `eggy-shot --stdout --json --pid <pid> > shot.png 2> meta.json`，然后读取 meta.json 检查 `success`、`capture.unstable`、`capture.nonblack_ratio` 三项。
 
 ## 建议工作流
 
@@ -42,7 +42,7 @@ eggy-shot [选项]
 # 1. 先确认能找到视窗
 eggy-shot --list
 
-# 2. 单次截图（窗口最小化也 OK，默认屏幕外恢复不打扰用户）
+# 2. 单次截图（窗口最小化也 OK，默认不改变窗口状态）
 eggy-shot --pid 1234 -o shot.png
 
 # 3. Agent 模式：拿字节流 + JSON
@@ -51,16 +51,18 @@ eggy-shot --stdout --json --pid 1234 > shot.png 2> meta.json
 
 ## JSON 关键字段
 
-- `capture.method`：捕获路径（`printwindow` / `dwm-thumbnail` / `restore-*` / `*-crop`）
+- `capture.method`：捕获路径（`printwindow` / `dwm-thumbnail` / `minimized-printwindow` / `restore-*` / `*-crop`）
 - `capture.nonblack_ratio`：非全黑像素占比
 - `capture.nonwhite_ratio`：非全白像素占比
 - `capture.unstable`：始终只能截到黑/白屏时为 `true`
-- `capture.restored`：`true` 表示曾临时改变窗口状态（最小化窗口做了屏幕外/屏幕内恢复），截图后已还原
+- `capture.restored`：`true` 表示明确使用 `--minimized auto/restore` 并临时恢复窗口，截图后已还原
+- `capture.cloaked`：兼容字段，当前 `skip` 路径不会使用 DWM Cloak，通常为 `false`
 - `window.viewport`：`true` 表示下钻到了中央 `Win32Window` 渲染子窗口
 
 ## 故障排查
 
 - **全黑/全白**：工具内置白屏检测与轮询；如仍出现，优先检查 JSON `unstable` 与两个 ratio，必要时提高 `--wait-ms`。
+- **最小化截图拿到的是旧画面**：`skip` 取的是 DWM 保留的"最小化前最后一帧"，窗口保持最小化时不会渲染新画面；若需最新帧，用 `--minimized auto`（会短暂呼出窗口），或先让编辑器完成渲染后再最小化。
 - **找不到窗口**：检查编辑器是否启动，使用 `--list --all`，多实例时使用 `--pid`。
 - **权限错误**：目标编辑器以管理员权限运行时，工具也应使用相同或更高权限。
 - **写入失败**：检查输出路径，或改用 `--stdout` 走管道。

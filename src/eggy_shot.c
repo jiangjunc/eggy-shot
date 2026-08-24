@@ -33,7 +33,7 @@
 
 #include "../third_party/stb_image_write.h"
 
-#define EGGY_SHOT_VERSION "1.0.0"
+#define EGGY_SHOT_VERSION "1.1.0"
 #define EGGY_SHOT_MAX_WAIT_MS 60000
 #define EGGY_SHOT_MAX_CAPTURE_DIM 16384
 #define EGGY_SHOT_MIN_POLL_MS 1000   /* 轮询等待渲染的最短总时长 */
@@ -218,8 +218,9 @@ static HWND find_viewport_child(HWND parent) {
 }
 
 static BOOL default_window_filter_active(const EnumContext *context) {
-    return context->filter_to_viewport && !context->all &&
-           !context->pid && !context->title;
+    /* --pid/--title 只缩小候选集合，不应改变默认的中央视窗筛选；
+       只有显式 --all 才列出同进程的辅助窗口。 */
+    return context->filter_to_viewport && !context->all;
 }
 
 static BOOL CALLBACK enum_window_proc(HWND hwnd, LPARAM param) {
@@ -449,11 +450,18 @@ static HWND create_thumbnail_host(int width, int height) {
     return host;
 }
 
-static CaptureFrame *capture_dwm_thumbnail(HWND source, int width, int height) {
+/* DWM 缩略图离屏合成：把 source 窗口（通常是主窗口）作为 DWM 缩略图
+   源，渲染到屏幕外的隐藏 host 窗口上，再用 PrintWindow(host) 抓取。
+   当 target（视窗子窗口）相对 source 的位置可通过 MapWindowPoints 获得时，
+   用 rcSource 精确裁剪出 target 区域——这样即使窗口最小化（DWM 保留最近
+   一次合成帧），也能不恢复窗口拿到视窗画面，做到绝对无感截图。 */
+static CaptureFrame *capture_dwm_thumbnail(HWND target, HWND source,
+                                           int width, int height) {
     HWND host = create_thumbnail_host(width, height);
     HTHUMBNAIL thumbnail = NULL;
     DWM_THUMBNAIL_PROPERTIES props;
     RECT destination = {0, 0, width, height};
+    RECT source_rect = {0, 0, 0, 0};
     HRESULT hr;
     CaptureFrame *result = NULL;
     HDC dc = NULL;
@@ -467,8 +475,25 @@ static CaptureFrame *capture_dwm_thumbnail(HWND source, int width, int height) {
         DestroyWindow(host);
         return NULL;
     }
+    /* 计算 target 相对 source 的位置（最小化窗口下 MapWindowPoints 仍可用） */
+    if (target && source && target != source) {
+        POINT points[2] = {{0, 0}, {width, height}};
+        /* MapWindowPoints 返回的是坐标位移，位移为零仍可能是成功结果，
+           因此一次映射两个点并只检查结果坐标，避免漏掉零偏移子窗口。 */
+        MapWindowPoints(target, source, points, 2);
+        if (points[1].x > points[0].x && points[1].y > points[0].y) {
+            source_rect.left = points[0].x;
+            source_rect.top = points[0].y;
+            source_rect.right = points[1].x;
+            source_rect.bottom = points[1].y;
+        }
+    }
     memset(&props, 0, sizeof(props));
     props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
+    if (source_rect.right > source_rect.left) {
+        props.dwFlags |= DWM_TNP_RECTSOURCE;
+        props.rcSource = source_rect;
+    }
     props.rcDestination = destination;
     props.fVisible = TRUE;
     props.opacity = 255;
@@ -478,7 +503,10 @@ static CaptureFrame *capture_dwm_thumbnail(HWND source, int width, int height) {
         if (bits) {
             memset(bits, 0, size);
             UpdateWindow(host);
-            Sleep(50); /* 给 DWM 合成器一帧时间渲染缩略图 */
+            /* DwmFlush 让缩略图属性尽快进入合成队列；短暂让步给消息循环，
+               避免固定长等待拖慢每一次重试。 */
+            DwmFlush();
+            Sleep(16);
             if (PrintWindow(host, dc, PW_RENDERFULLCONTENT)) {
                 result = (CaptureFrame *)xmalloc(sizeof(*result));
                 memset(result, 0, sizeof(*result));
@@ -522,6 +550,7 @@ static CaptureFrame *crop_bgra(const unsigned char *source, int source_width,
 typedef struct {
     const char *method;
     BOOL restored;
+    BOOL cloaked;   /* 兼容字段；默认 skip 路径不改变 DWM 隐身状态 */
     DWORD nonblack;
     DWORD white;
     DWORD total;
@@ -531,26 +560,26 @@ typedef struct {
     RECT rect;
 } CaptureMeta;
 
-/* 截图收尾：把窗口还原为最小化、恢复其原始屏幕位置，并把前台焦点归还给
-   截图前的窗口，尽量做到窗口状态与截图前一致。 */
+/* 截图收尾：恢复窗口原始放置状态，并把前台焦点归还给截图前的窗口，
+   尽量做到窗口状态与截图前一致。 */
 static void restore_window_state(HWND hwnd, BOOL was_restored,
                                  const WINDOWPLACEMENT *saved_placement,
                                  BOOL has_placement, HWND prev_foreground) {
-    if (!was_restored) return;
-    if (!IsIconic(hwnd))
-        ShowWindow(hwnd, SW_MINIMIZE);
-    if (has_placement && saved_placement)
+    if (was_restored && has_placement && saved_placement)
         SetWindowPlacement(hwnd, saved_placement);
+    if (was_restored && !IsIconic(hwnd))
+        ShowWindow(hwnd, SW_MINIMIZE);
     if (prev_foreground && IsWindow(prev_foreground) &&
         prev_foreground != hwnd && GetForegroundWindow() == hwnd)
         SetForegroundWindow(prev_foreground);
 }
 
 /* 顶层捕获入口：
-   - 窗口最小化时，默认（--minimized skip）采用"屏幕外恢复"：把窗口的
-     恢复位置临时挪到屏幕外（-32000,-32000），再 SW_RESTORE 使其渲染。
-     窗口不会出现在屏幕可见区域，截图后还原最小化与原始位置，等效于
-     "不打开窗口也能截图"。
+   - 窗口最小化时，默认（--minimized skip）只走"DWM 缩略图离屏合成"与
+     PrintWindow 缓存帧：
+     不恢复窗口，直接取 DWM 保留的最近合成帧截取视窗画面，对用户绝对无感
+     （桌面/任务栏/Alt-Tab 全程无痕迹）。若预算内只有黑/白屏，返回最近帧
+     并标记 unstable，不以隐式恢复换取一张可能打扰用户的截图。
    - 显式 --minimized auto/restore 时，最小化窗口在屏幕内恢复->截图->还原
      （传统行为，会短暂呼出窗口）。
    - 在超时预算内轮询捕获，直到出现"非黑且非白"的有效画面；
@@ -568,7 +597,7 @@ static unsigned char *capture_window(HWND target, HWND restore_hwnd,
     BOOL has_placement = FALSE;
     int width = 0, height = 0;
     DWORD poll_budget_ms;
-    DWORD elapsed_ms = 0;
+    DWORD poll_started;
     CaptureFrame *last_frame = NULL;
     const char *last_method = NULL;
     unsigned char *result_bgra = NULL;
@@ -576,29 +605,14 @@ static unsigned char *capture_window(HWND target, HWND restore_hwnd,
     memset(meta, 0, sizeof(*meta));
     if (was_iconic) {
         prev_foreground = GetForegroundWindow(); /* 截图后归还焦点 */
-        if (policy == MIN_SKIP) {
-            /* 屏幕外恢复：临时把恢复位置挪到屏幕外，窗口只在屏幕外渲染 */
+        if (policy != MIN_SKIP) {
+            /* auto/restore：屏幕内恢复（用户显式选择，可能短暂呼出窗口）。 */
             saved_placement.length = sizeof(saved_placement);
-            if (GetWindowPlacement(restore_hwnd, &saved_placement)) {
-                WINDOWPLACEMENT wp = saved_placement;
-                int pw = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
-                int ph = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-                if (pw <= 0) pw = 1600;
-                if (ph <= 0) ph = 900;
-                wp.showCmd = SW_SHOWNORMAL;
-                wp.rcNormalPosition.left = -32000;
-                wp.rcNormalPosition.top = -32000;
-                wp.rcNormalPosition.right = -32000 + pw;
-                wp.rcNormalPosition.bottom = -32000 + ph;
-                SetWindowPlacement(restore_hwnd, &wp);
-                ShowWindow(restore_hwnd, SW_RESTORE);
-                has_placement = TRUE;
-                restored = TRUE;
-            }
-        } else {
+            has_placement = GetWindowPlacement(restore_hwnd, &saved_placement);
             ShowWindow(restore_hwnd, SW_RESTORE);
             restored = TRUE;
         }
+        /* MIN_SKIP：不立即恢复，先在轮询循环中尝试无感的 DWM 缩略图路径 */
     }
     if (!get_physical_window_rect(target, &target_rect) ||
         !rect_size_is_safe(&target_rect))
@@ -612,14 +626,58 @@ static unsigned char *capture_window(HWND target, HWND restore_hwnd,
 
     poll_budget_ms = wait_ms > EGGY_SHOT_MIN_POLL_MS ? wait_ms
                                                      : EGGY_SHOT_MIN_POLL_MS;
+    poll_started = GetTickCount();
 
     for (;;) {
         const char *method;
-        CaptureFrame *frame = capture_print_window(target, width, height);
+        CaptureFrame *frame;
+        if (!restored && was_iconic) {
+            /* 最小化且未恢复：只走不改变窗口状态的缓存捕获路径。 */
+            frame = capture_dwm_thumbnail(target, restore_hwnd, width, height);
+            if (frame) {
+                method = "dwm-thumbnail";
+                if (frame_is_usable(meta->total, &frame->stats)) {
+                    meta->method = method;
+                    meta->nonblack = frame->stats.nonblack;
+                    meta->white = frame->stats.white;
+                    result_bgra = frame->bgra;
+                    frame->bgra = NULL; /* 所有权转移给调用方 */
+                    capture_frame_free(frame);
+                    capture_frame_free(last_frame);
+                    goto success;
+                }
+                capture_frame_free(last_frame);
+                last_frame = frame;
+                last_method = method;
+            }
+            /* skip 策略不恢复窗口；继续轮询 DWM 缓存，最后返回最近帧并
+               标记 unstable。这样即使缩略图不可用，也不会抢焦点或闪屏。 */
+            frame = capture_print_window(target, width, height);
+            if (frame) {
+                method = "minimized-printwindow";
+                if (frame_is_usable(meta->total, &frame->stats)) {
+                    meta->method = method;
+                    meta->nonblack = frame->stats.nonblack;
+                    meta->white = frame->stats.white;
+                    result_bgra = frame->bgra;
+                    frame->bgra = NULL;
+                    capture_frame_free(frame);
+                    capture_frame_free(last_frame);
+                    goto success;
+                }
+                capture_frame_free(last_frame);
+                last_frame = frame;
+                last_method = method;
+            }
+            if ((DWORD)(GetTickCount() - poll_started) >= poll_budget_ms) break;
+            Sleep(EGGY_SHOT_POLL_INTERVAL_MS);
+            continue;
+        }
+        frame = capture_print_window(target, width, height);
         if (frame) {
             method = restored ? "restore-printwindow" : "printwindow";
         } else {
-            frame = capture_dwm_thumbnail(target, width, height);
+            frame = capture_dwm_thumbnail(target, restore_hwnd, width, height);
             if (frame) method = restored ? "restore-dwm-thumbnail"
                                          : "dwm-thumbnail";
         }
@@ -639,9 +697,8 @@ static unsigned char *capture_window(HWND target, HWND restore_hwnd,
             last_frame = frame;
             last_method = method;
         }
-        if (elapsed_ms + EGGY_SHOT_POLL_INTERVAL_MS >= poll_budget_ms) break;
+        if ((DWORD)(GetTickCount() - poll_started) >= poll_budget_ms) break;
         Sleep(EGGY_SHOT_POLL_INTERVAL_MS);
-        elapsed_ms += EGGY_SHOT_POLL_INTERVAL_MS;
     }
 
     /* 预算耗尽仍未等到有效画面：若曾抓到过原始帧，返回它并标记不稳定，
@@ -668,7 +725,8 @@ static unsigned char *capture_window(HWND target, HWND restore_hwnd,
             CaptureFrame *parent = capture_print_window(restore_hwnd, parent_width,
                                                          parent_height);
             if (!parent)
-                parent = capture_dwm_thumbnail(restore_hwnd, parent_width, parent_height);
+                parent = capture_dwm_thumbnail(restore_hwnd, restore_hwnd,
+                                               parent_width, parent_height);
             if (parent) {
                 CaptureFrame *crop = crop_bgra(parent->bgra, parent_width, parent_height,
                                                target_rect.left - parent_rect.left,
@@ -692,12 +750,14 @@ static unsigned char *capture_window(HWND target, HWND restore_hwnd,
     }
 
 done:
+    capture_frame_free(last_frame);
     restore_window_state(restore_hwnd, restored, &saved_placement,
                          has_placement, prev_foreground);
     return NULL;
 
 success:
     meta->restored = restored;
+    meta->cloaked = FALSE;
     restore_window_state(restore_hwnd, restored, &saved_placement,
                          has_placement, prev_foreground);
     return result_bgra;
@@ -797,9 +857,10 @@ static void print_capture_success_json(FILE *stream, const WinInfo *window,
     fprintf(stream, "{\"tool\":\"eggy-shot\",\"version\":\"%s\",\"command\":\"capture\",\"success\":true,\"window\":",
             EGGY_SHOT_VERSION);
     print_window_json(stream, window);
-    fprintf(stream, ",\"capture\":{\"method\":\"%s\",\"width\":%d,\"height\":%d,\"bytes\":%zu,\"restored\":%s,\"nonblack_ratio\":%.4f,\"nonwhite_ratio\":%.4f,\"unstable\":%s},\"output\":{\"path\":\"",
+    fprintf(stream, ",\"capture\":{\"method\":\"%s\",\"width\":%d,\"height\":%d,\"bytes\":%zu,\"restored\":%s,\"cloaked\":%s,\"nonblack_ratio\":%.4f,\"nonwhite_ratio\":%.4f,\"unstable\":%s},\"output\":{\"path\":\"",
             meta->method ? meta->method : "unknown", meta->width, meta->height,
-            bytes, meta->restored ? "true" : "false", ratio, nonwhite_ratio,
+            bytes, meta->restored ? "true" : "false",
+            meta->cloaked ? "true" : "false", ratio, nonwhite_ratio,
             meta->unstable ? "true" : "false");
     if (path) json_string(stream, path);
     fprintf(stream, "\",\"format\":\"png\"%s},\"ambiguous\":%s}\n",
@@ -838,8 +899,9 @@ static void print_help(void) {
     puts("      --json             输出机器可读 JSON（便于 Agent 解析）\n");
     puts("最小化窗口策略:");
     puts("      --minimized <skip|auto|restore>");
-    puts("        skip     （默认）最小化窗口在屏幕外短暂恢复截图，不打扰用户，");
-    puts("                          窗口不出现在屏幕可见区，截图后自动还原");
+    puts("        skip     （默认）最小化窗口用 DWM 缩略图离屏合成截图，");
+    puts("                          不恢复窗口、不碰窗口状态，对用户绝对无感；");
+    puts("                          另尝试 PrintWindow 缓存帧；超时返回最近帧并标记 unstable");
     puts("        auto     最小化窗口在屏幕内恢复->截图->还原（会呼出窗口）");
     puts("        restore         同 auto");
     puts("      --wait-ms <ms>     等待渲染的超时（默认 300；工具会轮询捕获直至画面");
