@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.1.0-FFB6C1?logo=git&logoColor=white" alt="v1.1.0">
+  <img src="https://img.shields.io/badge/version-v1.0.0-FFB6C1?logo=git&logoColor=white" alt="v1.0.0">
   <a href=".github/workflows/build.yml"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white" alt="GitHub Actions"></a>
   <a href="#环境要求"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white" alt="Windows 10/11"></a>
   <a href="#安装"><img src="https://img.shields.io/badge/language-C11-A8B9CC?logo=c&logoColor=white" alt="C11"></a>
