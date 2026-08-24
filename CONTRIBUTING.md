@@ -13,6 +13,7 @@
 - [提交规范](#提交规范)
 - [Pull Request 流程](#pull-request-流程)
 - [Issue 报告](#issue-报告)
+- [发布 GitHub Release](#发布-github-release)
 - [许可证](#许可证)
 
 ## 行为准则
@@ -193,6 +194,45 @@ fix(capture): 等待视窗渲染就绪，避免截到白屏/黑屏
    - 涉及视觉结果时附上截图
 
 CI 会自动跑构建；维护者会在合理时间内回复。
+
+## 发布 GitHub Release
+
+项目通过 GitHub Actions 自动发布 Windows x64 发行版。发布前请确认版本号在以下位置一致：
+
+- `src/eggy_shot.c` 中的 `EGGY_SHOT_VERSION`
+- `README.md` 顶部的版本徽章
+- 本次发布使用的 Git tag（例如 `v1.1.0`）
+
+建议按以下顺序发布：
+
+```bash
+# 发布前检查
+git status
+bash build.sh
+build/eggy-shot.exe --version
+build/eggy-shot.exe --help
+git diff --check
+
+# 提交并创建带注释的版本标签
+git add src/eggy_shot.c README.md CONTRIBUTING.md .github/workflows/build.yml
+git commit -m "chore(release): prepare v1.1.0"
+git tag -a v1.1.0 -m "eggy-shot v1.1.0"
+git push origin main
+git push origin v1.1.0
+```
+
+推送 `v*` 标签后，`.github/workflows/build.yml` 会在 Windows runner 上构建并运行冒烟测试，然后生成：
+
+- `eggy-shot-windows-x64.zip`：包含 `eggy-shot.exe`、`README.md` 和 `LICENSE`
+- `SHA256SUMS.txt`：ZIP 文件的 SHA-256 校验值
+
+工作流会自动创建 GitHub Release 并生成变更说明。发布完成后，请在 Releases 页面确认工作流成功、下载 ZIP 解压后运行 `eggy-shot.exe --version`，并检查校验值：
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+版本号变化时，将上面示例中的 `1.1.0` 和 `v1.1.0` 替换为目标版本；推荐使用语义化版本号（如 `v1.2.0` 或 `v1.1.1`）。
 
 ## Issue 报告
 
