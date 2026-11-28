@@ -3,6 +3,10 @@
 <p align="center"><b>蛋仔派对编辑器 · AI 跑测流程专用的 Windows 窗口截图 / 模块截图 / 录屏工具</b></p>
 
 <p align="center">
+  <img src="cover.png" alt="eggy-shot 封面" width="100%">
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/version-v2.0.0-FFB6C1?logo=git&logoColor=white" alt="v2.0.0">
   <a href=".github/workflows/build.yml"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white" alt="GitHub Actions"></a>
   <a href="#环境要求"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white" alt="Windows 10/11"></a>
@@ -66,10 +70,10 @@
 
 **5. 稳定性**
 
-- 每个后端跑在**看门狗工作线程**上：编辑器假死（`SendMessage` 卡住）时只是超时丢掉该后端，工具本身永不挂死；
+- 每个后端跑在**看门狗工作线程**上：编辑器假死（`SendMessage` 卡住）时只是超时丢掉该后端，工具本身不会被它拖死；
 - 画面就绪校验用**非黑比例 + 非白比例 + 局部对比度 + 颜色分集度**四重指标，纯色/半成品加载帧会被识别为 `unstable` 并继续轮询其它后端；
 - 后端失败自动降级链：`PrintWindow(视窗)` → `PrintWindow(主窗)+客户区裁剪` → DWM 缩略图 → 屏幕 BitBlt →（可选）离屏停靠；
-- 最小化窗口 `GetClientRect` 返回 0×0，改用"还原矩形 − 边框厚度"反推客户区，DWM 缓存帧按整窗 1:1 取回后再裁掉标题栏/边框，画面与窗口正常状态完全对齐；
+- 最小化窗口 `GetClientRect` 返回 0×0，改用"还原矩形 − 边框厚度"反推客户区，DWM 缓存帧按整窗 1:1 取回后再裁掉标题栏/边框，画面与窗口正常状态对齐；
 - 每 15 帧刷新一次窗口几何，长时间录制时窗口被拖动/缩放也不会错位；
 - 统一 per-monitor DPI 感知，副屏、负坐标、已拔掉的显示器、混合缩放都不会出现坐标漂移；
 - 退出码细分（`0/1/2/3/4/5`），所有失败都有结构化 `error.code` 与可读 `error.message`。
@@ -80,7 +84,7 @@
 - **单编译单元（unity build）默认开启**：一个 gcc 进程编完 7 个模块，省掉 6 次编译器启动与重复预处理；`--split` 可切回逐文件编译，方便看单文件警告；
 - 发布构建 `-Os + LTO + --gc-sections + strip`：**89,088 字节（87 KB）**，Windows 本机 5.9 s（逐文件模式 12.4 s，同一产物）；
 - 快速构建 `-O2 + strip`：**约 6.6 s / 123 KB**，迭代够快；
-- 旧版基线（v1.1.0，`-O2 + strip`）99 KB / 1.6 s：功能翻数倍，体积反而更小。
+- 旧版基线（v1.1.0，`-O2 + strip`）99 KB / 1.6 s：功能少得多，体积却更大。
 
 ## 环境要求
 
@@ -113,7 +117,7 @@ build.bat --clean
 set EGGY_GCC=F:\mingw64\bin\gcc.exe   & rem 也可以显式指定
 ```
 
-没有 MinGW 时一键装：
+没有 MinGW 时可以这样装：
 
 ```bat
 winget install BrechtSanders.WinLibs.POSIX.MSVCRT -e --accept-source-agreements --accept-package-agreements
