@@ -3,6 +3,7 @@ name: build
 on:
   push:
     tags: ["v*"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,31 +15,49 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Setup MSYS2 (MinGW-w64 gcc)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
-          install: mingw-w64-x86_64-gcc
-      - name: Build
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build (release, minimal size)
         shell: msys2 {0}
-        run: ./build.sh
-      - name: Smoke test
+        run: ./build.sh --release
+
+      - name: Report size and timing
+        shell: pwsh
+        run: |
+          $exe = "build/eggy-shot.exe"
+          $size = (Get-Item $exe).Length
+          "$size" | Set-Content -NoNewline build/size.txt
+          "eggy-shot.exe = $size bytes ($([math]::Round($size/1024,1)) KB)" |
+            Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Self test + CLI smoke test
         shell: msys2 {0}
         run: |
           ./build/eggy-shot.exe --version
-          ./build/eggy-shot.exe --help | head -8
-          ./build/eggy-shot.exe --list --all | head -8
+          ./build/eggy-shot.exe --help | head -12
+          ./build/eggy-shot.exe --self-test
+          ./build/eggy-shot.exe --list --all | head -6
+
       - name: Package Windows release
         shell: pwsh
         run: |
           $staging = "dist/eggy-shot-windows-x64"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           Copy-Item build/eggy-shot.exe $staging/eggy-shot.exe
-          Copy-Item README.md, LICENSE $staging/
+          Copy-Item README.md, LICENSE, CHANGELOG.md $staging/
+          Copy-Item eggy-modules.ini.example $staging/
+          New-Item -ItemType Directory -Force -Path "$staging/skill" | Out-Null
+          Copy-Item skill/eggy-shot/SKILL.md "$staging/skill/" -Force
           Compress-Archive -Path "$staging/*" -DestinationPath dist/eggy-shot-windows-x64.zip -Force
           $hash = (Get-FileHash dist/eggy-shot-windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  eggy-shot-windows-x64.zip" | Set-Content -NoNewline dist/SHA256SUMS.txt
+
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:
@@ -46,6 +65,7 @@ jobs:
           path: |
             dist/eggy-shot-windows-x64.zip
             dist/SHA256SUMS.txt
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2

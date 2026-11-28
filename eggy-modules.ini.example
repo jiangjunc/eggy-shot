@@ -1,0 +1,43 @@
+; eggy-shot 自定义模块表（示例）
+ ;
+ ; 把本文件复制成 `eggy-modules.ini`，放在 eggy-shot.exe 旁边（或当前工作目录），
+ ; 就会和内置模块一起出现在 `--modules` 列表里，可以直接 `--region <id>` 截取。
+ ;
+ ; 语法：
+ ;   [id]            模块 id，命令行里用这个
+ ;   label=名字       中文名，可省略
+ ;   anchor=...       client（默认，按客户区）| viewport（按游戏视窗）| frame（含标题栏）| screen（屏幕坐标）
+ ;   rect=x,y,w,h     四个值都 ≤1 表示比例，否则表示像素；都以 anchor 区域的左上角为原点
+ ;
+ ; 比例写法会让模块跟着窗口缩放自动跟随，推荐优先使用比例。
+
+ [ui_rail]
+ label=左侧工具条
+ anchor=client
+ rect=0,0.08,0.042,0.84
+
+ [asset_panel]
+ label=资源库
+ anchor=client
+ rect=0.042,0.08,0.16,0.84
+
+ [inspector]
+ label=属性面板
+ anchor=client
+ rect=0.79,0.08,0.21,0.84
+
+ [timeline]
+ label=底部时间轴
+ anchor=client
+ rect=0,0.92,1,0.08
+
+ [toolbar]
+ label=顶部工具栏
+ anchor=client
+ rect=0,0,1,0.08
+
+ ; 像素写法（窗口尺寸固定时更精确）
+ [scene_center_quarter]
+ label=视窗正中四分之一
+ anchor=viewport
+ rect=0.25,0.25,0.5,0.5

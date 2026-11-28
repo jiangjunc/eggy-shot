@@ -1,202 +1,318 @@
 <h1 align="center">eggy-shot</h1>
 
-<p align="center"><b>蛋仔派对编辑器 · AI 跑测流程专用的 Windows 窗口截图工具</b></p>
+<p align="center"><b>蛋仔派对编辑器 · AI 跑测流程专用的 Windows 窗口截图 / 模块截图 / 录屏工具</b></p>
 
 <p align="center">
-  <img src="cover.png" alt="eggy-shot 封面" width="100%">
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/version-v1.0.0-FFB6C1?logo=git&logoColor=white" alt="v1.0.0">
+  <img src="https://img.shields.io/badge/version-v2.0.0-FFB6C1?logo=git&logoColor=white" alt="v2.0.0">
   <a href=".github/workflows/build.yml"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white" alt="GitHub Actions"></a>
   <a href="#环境要求"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white" alt="Windows 10/11"></a>
-  <a href="#安装"><img src="https://img.shields.io/badge/language-C11-A8B9CC?logo=c&logoColor=white" alt="C11"></a>
+  <a href="#构建"><img src="https://img.shields.io/badge/language-C11-A8B9CC?logo=c&logoColor=white" alt="C11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT License"></a>
+  <a href="#构建"><img src="https://img.shields.io/badge/exe-%E7%BA%A687KB-6f42c1" alt="about 87 KB"></a>
 </p>
 
-> 通过 Win32 API 在系统窗口层捕获蛋仔派对编辑器的中央游戏视窗。窗口在前台、被遮挡或最小化时都能拿到画面。
+> 直接在 Windows 窗口层取画面：编辑器最小化、被别的窗口压住、被置顶工具挡住、放在副屏/虚拟屏上，都能**不打断你当前工作**地拿到干净截图；也能只截"左侧面板""属性面板""底部时间轴"这类单个模块，还能把这些模块录成视频。
 
 <details>
 <summary><b>目录</b>（点击展开 / 收起）</summary>
 
 - [特性](#特性)
 - [环境要求](#环境要求)
-- [安装](#安装)
-- [集成 Skill 到 AI Agent](#集成-skill-到-ai-agent)
+- [构建](#构建)
+- [集成到 AI Agent](#集成到-ai-agent)
 - [快速上手](#快速上手)
 - [命令行参考](#命令行参考)
+- [模块拆解](#模块拆解)
+- [多开实例](#多开实例)
+- [录屏与帧流](#录屏与帧流)
 - [AI Agent 集成](#ai-agent-集成)
 - [与官方工具的对比](#与官方工具的对比)
 - [原理与设计](#原理与设计)
 - [故障排查](#故障排查)
 - [项目结构](#项目结构)
-- [贡献](#贡献)
 - [许可、致谢与免责声明](#许可致谢与免责声明)
 
 </details>
 
 ## 特性
 
-- **任意窗口状态可截**：前台、后台被遮挡、最小化均可捕获
-  - 主路径 `PrintWindow(PW_RENDERFULLCONTENT)`，读取 DWM 合成的 GPU 内容
-  - 备用路径 DWM 缩略图合成（`dwm-thumbnail`）
-- **轮询等待渲染就绪**：自动避开"视窗未加载完成"时的黑屏/白屏；始终只能截到纯色帧时，JSON 会以 `unstable=true` 明确标记
-- **最小化也能不打开窗口截图**：默认 `--minimized skip` 用 **DWM 缩略图离屏合成**，并在必要时尝试 `PrintWindow` 缓存帧。整个过程不恢复窗口、不改变窗口位置、不抢焦点，桌面、任务栏和 Alt-Tab 状态保持不变。若预算内没有可用帧，工具返回最近帧并将 `unstable` 设为 `true`，不会为了取新帧而隐式呼出窗口。
-- **多实例精确指定**：进程名 / PID / 窗口标题可组合取交集
-- **零运行时依赖**：C11 + Win32 API，PNG 编码内嵌 `stb_image_write`，构建后仅一个 `eggy-shot.exe`
-- **Agent 友好**：`--json` 输出机器可读元信息（含 `nonblack_ratio` / `nonwhite_ratio` / `unstable`），`--stdout` 直接输出 PNG 字节流
-- **中文安全**：内部统一 UTF-8，控制台运行自动切到代码页 65001
-- **双击即用**：无参数运行进入交互菜单
+**1. 任意窗口状态都能截，且全程无感**
+
+- 前台、被普通窗口遮挡、被"始终置顶"窗口压住、最小化、放在另一块显示器上、显示器已拔掉的虚拟座标区，都有对应后端；
+- 默认策略下**绝不恢复窗口、绝不改窗口位置、绝不抢焦点、绝不进 Alt-Tab**，桌面和任务栏全程没有痕迹；
+- 需要最新帧时，可选 `--minimized auto/restore` 在屏幕内"恢复→截图→还原"，且用 `SW_SHOWNOACTIVATE` 还原方式，不夺走你的前台焦点。
+
+**2. 按模块拆解，任意区域自由截**
+
+- 自动从实时布局推断模块：`viewport`（游戏视窗）、`left`/`right`（左右栏）、`top`/`bottom`（上下栏）、四角、`full`；
+- 没有 `Win32Window` 渲染子窗口的普通窗口，`viewport` 与四周面板按客户区比例估算（`--modules` 里标为"估算视窗"），仍然可以按模块截；
+- `--modules` 打印每个模块的 id、`x,y,w,h` 与来源（`builtin` / `config`）；
+- `--region <id>` 只截某个模块（名字不存在会明确提示，不会悄悄退回整窗）；`--rect x,y,w,h --anchor client|viewport|frame|screen` 截任意矩形；
+- 自定义模块写进 `eggy-modules.ini`（比例写法自动跟随窗口缩放），见 [eggy-modules.ini.example](eggy-modules.ini.example)。
+
+**3. 多开实例精确绑定**
+
+- `--list` 一次看清所有 `client.exe` 实例：pid、hwnd、实例序号、最小化/隐身状态、所在显示器、DPI、视窗尺寸；
+- `--pid` 精确锁定、`--index` 按序号选、`--active` 抓当前正在操作的那个；
+- `--multi <目录>` 一条命令给每个实例各截一张，文件按 `instance-N-pid-XXX-时间戳` 命名，不会串号；
+- 实例身份用 `pid + 进程创建时间` 记录，pid 复用也不会认错。
+
+**4. 录屏**
+
+- `--record out.avi` 原生写 MJPEG AVI（零依赖，播放器/剪辑软件直接可用）；
+- `--record out.mp4` 若环境有 ffmpeg 就走 x264 管道，没有就自动回落成 `.avi`；JSON 里 `video.path` 给的是**真实落盘文件**（如 `out.avi`），`note` 说明回落原因；
+- `--format seq` 输出 PNG 序列；`--stream` 把 JPEG 帧流打给 stdout（每帧首行 JSON + 裸 JPEG），方便 Agent 实时看画面；
+- 录制中可以只录某个模块，也可以按帧率/时长/总帧数控制。
+
+**5. 稳定性**
+
+- 每个后端跑在**看门狗工作线程**上：编辑器假死（`SendMessage` 卡住）时只是超时丢掉该后端，工具本身永不挂死；
+- 画面就绪校验用**非黑比例 + 非白比例 + 局部对比度 + 颜色分集度**四重指标，纯色/半成品加载帧会被识别为 `unstable` 并继续轮询其它后端；
+- 后端失败自动降级链：`PrintWindow(视窗)` → `PrintWindow(主窗)+客户区裁剪` → DWM 缩略图 → 屏幕 BitBlt →（可选）离屏停靠；
+- 最小化窗口 `GetClientRect` 返回 0×0，改用"还原矩形 − 边框厚度"反推客户区，DWM 缓存帧按整窗 1:1 取回后再裁掉标题栏/边框，画面与窗口正常状态完全对齐；
+- 每 15 帧刷新一次窗口几何，长时间录制时窗口被拖动/缩放也不会错位；
+- 统一 per-monitor DPI 感知，副屏、负坐标、已拔掉的显示器、混合缩放都不会出现坐标漂移；
+- 退出码细分（`0/1/2/3/4/5`），所有失败都有结构化 `error.code` 与可读 `error.message`。
+
+**6. 体积与编译效率**
+
+- 单文件 exe，零运行时依赖（MinGW 静态链接到系统 DLL，不额外带 CRT）；
+- **单编译单元（unity build）默认开启**：一个 gcc 进程编完 7 个模块，省掉 6 次编译器启动与重复预处理；`--split` 可切回逐文件编译，方便看单文件警告；
+- 发布构建 `-Os + LTO + --gc-sections + strip`：**89,088 字节（87 KB）**，Windows 本机 5.9 s（逐文件模式 12.4 s，同一产物）；
+- 快速构建 `-O2 + strip`：**约 6.6 s / 123 KB**，迭代够快；
+- 旧版基线（v1.1.0，`-O2 + strip`）99 KB / 1.6 s：功能翻数倍，体积反而更小。
 
 ## 环境要求
 
-- **Windows 10 / 11**：依赖 DWM 合成
-- **编辑器进程**：默认 `client.exe`，需处于运行状态
-- **构建**（仅源码构建需要）：MinGW-w64 GCC
+- **Windows 10 / 11**（依赖 DWM 合成；Windows 8.1 理论可用但未测试）
+- **编辑器进程**：默认 `client.exe`
+- **构建**（仅源码构建需要）：MinGW-w64 GCC（MSYS2 / WinLibs 均可）
 
-## 安装
-
-### 方式一：下载预编译二进制（推荐）
-
-从 [Releases](../../releases) 页面下载 `eggy-shot-windows-x64.zip`，解压即用。
-
-### 方式二：从源码构建
-
-Git Bash / MSYS2 MinGW64：
+## 构建
 
 ```bash
-bash build.sh
+bash build.sh              # 快速构建（单编译单元）
+bash build.sh --release    # 发布构建（最小体积）
+bash build.sh --split      # 逐文件编译（查单文件警告）
+bash build.sh --clean      # 清理
+bash build.sh --test       # 构建后自检
 ```
-
-Windows cmd：
 
 ```bat
 build.bat
+build.bat --release --test
+build.bat --split
+build.bat --clean
 ```
 
-产物：`build/eggy-shot.exe`。
+产物：`build/eggy-shot.exe`，脚本会打印**编译耗时与体积**。
 
-没有 MinGW 时一键安装：
+`gcc` 探测顺序：`EGGY_GCC` 环境变量 → 仓库同级的 `mingw64/bin` → PATH → WinGet/WinLibs → MSYS2。所以把便携工具链解压到 `F:\mingw64`（与 `F:\eggy-shot` 同级）就能直接编译，不必改 PATH：
+
+```bat
+set EGGY_GCC=F:\mingw64\bin\gcc.exe   & rem 也可以显式指定
+```
+
+没有 MinGW 时一键装：
 
 ```bat
 winget install BrechtSanders.WinLibs.POSIX.MSVCRT -e --accept-source-agreements --accept-package-agreements
 ```
 
-## 集成 Skill 到 AI Agent
+实测（Windows 11 + MinGW-w64 gcc 16.2.0 UCRT，F 盘本地盘）：
 
-`eggy-shot` 是独立命令行工具，任何能执行 shell 命令的 AI 编程助手都可以直接使用。仓库内附 `skill/eggy-shot/SKILL.md`（工具的权威使用说明），把它注册进所用 Agent 的 Skills 目录或项目指令文件，助手即可自动学会在跑测时截图并解析结果。
+| 构建 | 编译+链接 | exe |
+| --- | --- | --- |
+| 快速 `-O2+strip`（unity） | 6.6 s | 123 KB |
+| 发布 `-Os+LTO+gc-sections+strip`（unity） | **5.9 s** | **87 KB**（89,088 字节） |
+| 发布（`--split` 逐文件） | 12.4 s | 87 KB（产物相同） |
+| 旧版 1.1.0 基线 `-O2+strip` | 1.6 s | 99 KB |
+| Linux 交叉编译 mingw gcc 10.3，发布 | 4.0 s | 119 KB |
 
-Skill 的 frontmatter 以各平台通用的 `name` / `description` 字段为主体，并附带部分平台可识别的私有字段（如 `whenToUse`）；未知字段会被对应平台安全忽略，不影响其他平台读取。
+> 单编译单元比逐文件快一倍以上，体积一模一样；日常开发用快速构建，发版用 `--release`。
 
-接入方式随平台而异，常见有两种：
+## 集成到 AI Agent
 
-- **Skills 目录**：把 `skill/eggy-shot/` 复制到所用 Agent 的 Skills 目录（具体路径见其官方文档）；
-- **项目指令文件**：把下面的精简指引写进所用 Agent 的项目指令文件（如仓库根指令文件）：
+仓库内附 `skill/eggy-shot/SKILL.md`（工具的权威使用说明）。把它注册进所用 Agent 的 Skills 目录，或把精简指引写进项目指令文件：
 
 ```markdown
 ## 截图工具 eggy-shot
 
 跑测需要视觉验证时：
-- `eggy-shot --pid <pid> -o run.png` 截取编辑器游戏视窗
-- `eggy-shot --stdout --json --pid <pid> > shot.png 2> meta.json` 拿 PNG 流与 JSON 元信息
-- 判定：读取 `capture.unstable` 与 `capture.nonblack_ratio`；`unstable=true` 视为无效画面，稍后重试
+- `eggy-shot --list --json` 先确认实例（多开时拿 pid / index）
+- `eggy-shot --pid <pid> --region viewport --stdout --json > shot.png 2> meta.json`
+- 判定：读 `capture.unstable` 与 `capture.nonblack_ratio`；`unstable=true` 视为无效画面，稍后重试
 ```
-
-> 各平台规则文件的格式与优先级可能随版本变化，请以其官方文档为准；`skill/eggy-shot/SKILL.md` 是以上规则内容的权威来源。
 
 ## 快速上手
 
 ```bash
-# 1. 列出可截取的视窗（编辑器中央游戏窗口）
+# 1. 看看有哪些实例
 eggy-shot --list
 
-# 2. 截取到文件
+# 2. 截游戏视窗
 eggy-shot -o shot.png
 
-# 3. 多实例按 PID 精确截图
-eggy-shot --list
+# 3. 多开：按 PID 精确截
 eggy-shot --pid 1234 -o shot.png
 
-# 4. 按窗口标题匹配（如试玩窗口）
-eggy-shot --title 试玩 -o play.png
+# 4. 只截某个模块
+eggy-shot --modules                 # 先看模块清单
+eggy-shot --region left -o left.png
 
-# 5. Agent 模式：PNG 字节流 + JSON 元信息
+# 5. 任意矩形（相对客户区）
+eggy-shot --rect 100,80,640,480 -o crop.png
+
+# 6. 每个实例各截一张
+eggy-shot --multi shots
+
+# 7. 录一段 10 秒视频
+eggy-shot --region viewport --record run.avi --fps 15 --duration 10
+
+# 8. Agent：PNG 流 + JSON
 eggy-shot --stdout --json --pid 1234 > shot.png 2> meta.json
+
+# 9. 环境自检
+eggy-shot --self-test
 ```
 
 ## 命令行参考
 
-```
-eggy-shot [选项]
-```
-
 | 选项 | 说明 |
 | --- | --- |
 | `-p, --process <name>` | 进程名（不含 `.exe`），默认 `client` |
-| `--pid <pid>` | 精确进程 PID（多实例时最可靠） |
+| `--pid <pid>` | 精确进程 PID（多开最可靠） |
 | `-t, --title <substr>` | 窗口标题子串（大小写不敏感） |
-| `--list` | 仅列出匹配窗口（可加 `--all` 列出全部顶层窗口） |
-| `-o, --output <path>` | 输出 PNG 路径（默认 `eggy-shot-<时间戳>.png`） |
-| `--stdout` | 把 PNG 字节直接写 stdout（配合 `--json` 时 JSON 走 stderr） |
-| `--json` | 输出机器可读 JSON |
-| `--minimized <skip\|auto\|restore>` | 最小化策略。默认 `skip` 只读缓存帧，不恢复窗口；`auto`/`restore` 屏幕内恢复、截图后还原，可能短暂呼出窗口 |
-| `--wait-ms <ms>` | 等待渲染的超时（默认 300，范围 0–60000；实际至少轮询 1000ms） |
-| `-i, --interactive` | 强制进入交互菜单 |
-| `-h, --help` | 显示帮助 |
-| `-v, -V, --version` | 显示版本 |
+| `--index <n>` | 按 `--list` 序号选窗口（从 0 开始） |
+| `--active` | 只取前台窗口 |
+| `--list` | 列出实例与窗口 |
+| `--all` | 配合 `--list`，列出同进程全部顶层窗口 |
+| `--modules` | 打印模块拆解（id / 坐标 / 尺寸） |
+| `--region <id>` | 截指定模块，也接受 `x,y,w,h` |
+| `--rect <x,y,w,h>` | 自由矩形 |
+| `--anchor client\|viewport\|frame\|screen` | 矩形参照系，默认 `client` |
+| `-o, --output <path>` | 输出 `.png` / `.jpg` / `.bmp`（按扩展名） |
+| `--stdout` | 图片字节写 stdout（`--json` 时 JSON 走 stderr） |
+| `--json` | 机器可读 JSON |
+| `--multi <dir>` | 每个实例各截一张到目录 |
+| `--quiet` | 不打印提示 |
+| `--record <path>` | 录屏（`.avi` 原生 / `.mp4` 走 ffmpeg） |
+| `--format <avi\|mp4\|seq>` | 覆盖录屏格式，`seq` 为 PNG 序列 |
+| `--fps <n>` | 帧率，默认 10 |
+| `--duration <sec>` | 时长，默认 5 |
+| `--frames <n>` | 总帧数（优先于 `--duration`） |
+| `--quality <1-100>` | JPEG 质量，默认 85 |
+| `--stream` | JPEG 帧流写 stdout |
+| `--minimized <skip\|auto\|restore>` | 最小化策略，默认 `skip`（只读缓存帧） |
+| `--wait-ms <ms>` | 画面就绪预算，默认 900（至少 400） |
+| `--timeout <ms>` | 单后端看门狗，默认 2500 |
+| `--park` | 允许最后手段：窗口临时停到屏幕外再截 |
+| `--fast` | 可见无遮挡时优先屏幕 BitBlt |
+| `--no-thumb` / `--no-print` | 禁用对应后端 |
+| `--no-verify` | 不做就绪校验，拿第一帧就用 |
+| `-i, --interactive` | 交互菜单 |
+| `--self-test` | 内置自检 |
+| `-h`, `-v` | 帮助 / 版本 |
 
-**退出码**：`0` 成功 · `1` 参数错误 · `2` 未找到窗口 · `3` 截图失败 · `4` 写出失败
+**退出码**：`0` 成功 · `1` 参数错误 · `2` 未找到窗口 · `3` 截图失败 · `4` 写出失败 · `5` 看门狗超时
 
-> **轮询等待渲染**：捕获时工具主动轮询直至画面就绪或超时（实际至少 1 秒）。若始终只能截到黑/白屏，JSON 会将 `unstable` 置为 `true`，并附上 `nonblack_ratio` / `nonwhite_ratio` 供 Agent 判断。
+## 模块拆解
+
+内置模块由实时布局推断（客户区为坐标系，模块跟着窗口缩放自动更新）：
+
+| id | 含义 |
+| --- | --- |
+| `full` / `client` | 整个客户区 |
+| `viewport` / `center` | 中央游戏视窗（`Win32Window` 渲染子窗口） |
+| `left` / `right` | 视窗左右两侧的纵向面板 |
+| `top` / `bottom` | 视窗上下两条横带 |
+| `left_top` / `left_bottom` / `right_top` / `right_bottom` | 四角 |
+| `game` / `scene` / `3d` / `canvas` | `viewport` 的别名 |
+
+真实布局和推断有偏差时，用 `eggy-modules.ini` 覆盖/补充（`anchor=client|viewport|frame|screen`，`rect=x,y,w,h`，四个值都 ≤1 时按比例）：
+
+```ini
+[asset_panel]
+label=资源库
+anchor=client
+rect=0.042,0.08,0.16,0.84
+```
+
+`eggy-shot --modules` 的 `source` 字段会标明模块来自 `builtin` 还是 `config`。
+
+## 多开实例
+
+```bash
+eggy-shot --list                 # 文本表：inst / pid / hwnd / state / size / viewport / dpi / monitor
+eggy-shot --list --json          # 机器可读，含每实例的 start_time
+eggy-shot --index 2 -o a.png     # 第 3 个（按列表顺序，0 起）
+eggy-shot --active -o fg.png     # 当前正在操作的那个
+eggy-shot --multi shots          # 全部实例各一张，文件名 instance-N 与 --index 同一套序号
+```
+
+- 排序规则：有视窗 &gt; 可见 &gt; 未最小化 &gt; 未 DWM 隐身 &gt; 面积大 &gt; pid 小，所以不指定时默认拿"最像正在用的"那个；
+- 一条命令匹配到多个实例时，JSON 里 `matched`/`ambiguous` 会如实告诉你，避免默默截错。
+
+## 录屏与帧流
+
+```bash
+eggy-shot --record run.avi --fps 10 --duration 10
+eggy-shot --region viewport --record run.mp4 --fps 15 --duration 8
+eggy-shot --region left --format seq --record frames
+eggy-shot --stream --frames 60 > frames.bin 2> meta.json
+```
+
+- **AVI/MJPEG**：原生 RIFF 写入，带 `idx1` 索引，逐帧 JPEG（默认质量 85）；单文件到 2 GB 会自动停并给出提示。
+- **MP4**：检测 PATH 与 exe 同目录的 `ffmpeg.exe`，走 `rawvideo(bgra) → libx264`；找不到就**回落成同名 `.avi`**，`note` 字段说明原因，`video.path` / `format` 给的是真实文件。
+- **PNG 序列**：`frames/frame-000001.png`。
+- **`--stream`**：每帧输出一行 JSON（`index/t_ms/w/h/bytes`）+ 裸 JPEG，结尾再补 `\n`，方便逐帧消费。
+- 录制过程中每 15 帧刷新窗口几何；某帧失败会**复用上一帧**（`duplicated` 计数），不会让视频时长塌掉。
 
 ## AI Agent 集成
 
-工具输出包含 Agent 决策所需的所有信号。完整 JSON 示例：
+完整 JSON（截取）：
 
 ```json
 {
-  "tool": "eggy-shot",
-  "version": "1.1.0",
-  "command": "capture",
-  "success": true,
+  "tool": "eggy-shot", "version": "2.0.0", "command": "capture", "success": true,
   "window": {
-    "hwnd": 107409, "pid": 12345, "process": "client",
-    "title": "蛋仔派对", "parent": "地图草稿名称",
-    "viewport": true, "visible": true, "minimized": false,
-    "cloaked": false, "rect": [0, 0, 1096, 839]
+    "hwnd": 107409, "pid": 12345, "instance": 0, "process": "client",
+    "title": "蛋仔派对", "class": "Qt5152QWindowIcon",
+    "viewport": true, "visible": true, "minimized": false, "cloaked": false,
+    "foreground": true, "monitor": 0, "dpi": 120,
+    "rect": [0, 0, 1100, 840], "client": [8, 31, 1092, 832],
+    "viewport_rect": [270, 70, 1010, 780], "start_time": 133900000000000000
   },
   "capture": {
-    "method": "dwm-thumbnail",
-    "width": 1096, "height": 839, "bytes": 1854726,
-    "restored": false,
-    "cloaked": false,
-    "nonblack_ratio": 1.0000,
-    "nonwhite_ratio": 0.9971,
-    "unstable": false
+    "method": "printwindow-client", "region": [270, 70, 1010, 780],
+    "width": 740, "height": 710, "bytes": 812345,
+    "restored": false, "unstable": false, "cloaked": false,
+    "attempts": 1, "failures": 0, "elapsed_ms": 42,
+    "nonblack_ratio": 1.0000, "nonwhite_ratio": 0.9971,
+    "detail_ratio": 0.4120, "distinct_colors": 1832
   },
   "output": { "path": "shot.png", "format": "png" },
-  "ambiguous": false
+  "matched": 1, "ambiguous": false
 }
 ```
 
-字段说明：
+字段要点：
 
-- `capture.method`：使用的捕获路径，便于排查（最小化无感路径为 `dwm-thumbnail` 或 `minimized-printwindow`）
-- `capture.cloaked`：兼容字段，当前版本的 `skip` 路径不会使用 DWM Cloak，通常为 `false`
-- `capture.nonblack_ratio`：非全黑像素占比
-- `capture.nonwhite_ratio`：非全白像素占比
-- `capture.unstable`：`true` 表示在轮询预算内始终只能截到接近纯色的帧，Agent 应当重试或视为无效画面
-- `window.viewport`：`true` 表示下钻到了 `Win32Window` 中央渲染子窗口（即真正想截的那一块）
+- `capture.method`：实际生效的采集路径（`printwindow-client` / `printwindow-frame` / `dwm-thumbnail` / `screen-blt` / `park-printwindow`），排查时先看它；
+- `capture.unstable`：画面在预算内始终像纯色/未就绪，Agent 应当重试；
+- `capture.nonblack_ratio` / `nonwhite_ratio` / `detail_ratio` / `distinct_colors`：多重就绪信号；
+- `window.instance`：同一进程的第几个实例窗口，`--index` 就按这个序号；
+- `window.cloaked`：窗口在别的虚拟桌面/被 DWM 隐身，此时只能尽力取缓存帧。
 
-推荐的"截 → 验 → 重试"伪代码：
+推荐闭环：
 
 ```python
 for attempt in range(3):
-    run(["eggy-shot", "--stdout", "--json", "--pid", str(pid)])
+    run(["eggy-shot", "--stdout", "--json", "--pid", str(pid), "--region", "viewport"])
     meta = json.loads(stderr.read())
-    capture = meta.get("capture", {})
-    if not capture.get("unstable") and capture.get("nonblack_ratio", 0) > 0.1:
-        return stdout.read()  # PNG bytes
+    cap = meta.get("capture", {})
+    if meta.get("success") and not cap.get("unstable") and cap.get("nonblack_ratio", 0) > 0.1:
+        return stdout.read()
     time.sleep(1)
 raise RuntimeError("viewport never became usable")
 ```
@@ -208,82 +324,76 @@ raise RuntimeError("viewport never became usable")
 | 场景 | 推荐 |
 | --- | --- |
 | 编辑器在线、只要干净的游戏画面 | `$CLI screenshot game` |
-| 任意状态（最小化/遮挡/失联）都要截图 | `eggy-shot` |
-| 多实例精确截取 | `eggy-shot --pid <pid>` |
+| 任意状态（最小化/遮挡/置顶挡/副屏）都要截图 | `eggy-shot` |
+| 只要某个面板（属性、资源、时间轴） | `eggy-shot --region ...` |
+| 多实例精确截取、批量截取 | `eggy-shot --pid/--index/--multi` |
+| 需要一段操作过程视频 | `eggy-shot --record` |
 | AI 视觉验证闭环 | `eggy-shot --stdout --json` |
 
 ## 原理与设计
 
 ```
-EnumWindows（按进程名 / PID / 标题过滤）
-    │
-    ▼
-Qt 主窗口？ ──── 是 ──── 下钻到 Win32Window 中央视窗
-    │                          │
-    ▼                          ▼
-                          DwmGetWindowAttribute(EXTENDED_FRAME_BOUNDS)
-    │
-    ▼
-窗口最小化时（skip 默认）：
-  ├─ DWM 缩略图离屏合成（不恢复窗口，不改变窗口状态）：
-  │     DwmRegisterThumbnail(主窗口) → rcSource 裁剪视窗区域
-  │     → PrintWindow(隐藏 host) → 取 DWM 保留的最近合成帧
-  ├─ 缩略图不可用时尝试 PrintWindow 缓存帧
-  └─ 预算耗尽仍不可用：返回最近帧并标记 unstable，不隐式恢复窗口
-    │
-    ▼
-轮询循环（默认至少 1 秒）：
-    ├─ PrintWindow(PW_RENDERFULLCONTENT)  ← 主路径
-    ├─ DWM 缩略图合成 + PrintWindow       ← 备用 / 最小化无感路径
-    └─ 父窗口 PrintWindow / DWM 后裁剪    ← 兜底
-    │
-    ▼
-校验：非黑像素 + 非白像素均需 ≥ 0.1%
-    │     失败 → 继续轮询 / 返回 unstable 帧
-    ▼
-BGRA → RGBA → stbi_write_png
-    │
-    ▼
-还原最小化状态 + 原始窗口位置 + 前台焦点（如曾恢复过）
+EnumWindows（进程名 / PID / 标题 / 前台过滤）
+   └─ 找 Win32Window 渲染子窗口 → 视窗矩形（客户区坐标）
+        └─ 模块拆解（内置推断 + eggy-modules.ini）
+             └─ 选 surface：区域在视窗内 → 直截子窗口；否则截主窗按客户区裁剪
+                  └─ 后端链（每个后端都在看门狗线程里跑）
+                     1 PrintWindow(surface, PW_RENDERFULLCONTENT)
+                     2 PrintWindow(主窗) + 客户区偏移裁剪
+                     3 DWM 缩略图离屏合成（最小化/副屏/拔掉的显示器）
+                     4 屏幕 BitBlt（可见且 9 点采样无遮挡时，最快）
+                     5 离屏停靠后 PrintWindow（--park 显式开启）
+                          └─ 判定：非黑/非白比例 + 局部对比度 + 颜色分集度
+                               ├─ 合格 → 交付
+                               └─ 不合格 → 换下一个后端 / 轮询到预算耗尽 → unstable
 ```
+
+关键点：
+
+- **坐标系**：进程按 per-monitor-v2 感知 DPI，所有矩形都是物理像素；区域统一用"主窗客户区坐标"，避免标题栏/边框在不同后端之间产生位移；
+- **客户区几何**：正常窗口直接问 `GetClientRect`；最小化时它返回 0×0，于是用 `GetWindowPlacement` 的还原矩形减去 `AdjustWindowRectExForDpi` 算出的边框厚度反推，客户区尺寸与偏移都能恢复；
+- **裁剪发生在工作线程里**：只把要的那块搬回来，4K 窗口也不会每帧拷 33 MB；
+- **DWM 缩略图**默认用 `DWM_TNP_SOURCECLIENTAREAONLY` 让 `rcSource` 直接对客户区坐标；最小化时 DWM 只保留整窗缓存帧，改为按整窗 1:1 取回、再按客户区偏移裁掉标题栏；
+- **看门狗**：`PrintWindow` 是同步 `SendMessage`，目标假死会连带卡死调用方；工作线程 + `WaitForSingleObject` 超时把这种卡死限制在"一次尝试"内，最多放弃 3 个线程后直接报 `CAPTURE_TIMEOUT`；
+- **最小化**：默认只用 DWM 保留的最后一帧（`--minimized skip`），画面是"最小化前的样子"。要最新帧必须显式 `auto/restore`（`SW_SHOWNOACTIVATE` 方式还原，不抢前台焦点）。
 
 ## 故障排查
 
 | 症状 | 排查步骤 |
 | --- | --- |
-| 截出来全黑 | 1) 提高 `--wait-ms 800`；2) 排除独显独占全屏；3) 检查 JSON 中 `unstable` 与 `nonblack_ratio`。 |
-| 最小化截图失败 | 默认 `skip` 只读取 DWM 缓存，不恢复窗口、不打扰用户；若始终黑/白屏（`unstable=true`），说明缓存帧本身未就绪。可先让编辑器完成渲染后再最小化，或明确改用 `--minimized auto` 获取最新帧。 |
-| 截出来全白 | 同上，重点看 `nonwhite_ratio`；当前版本理论上几乎不会出现。 |
-| 找不到窗口 | `eggy-shot --list --all` 排查进程名/PID/标题；编辑器以管理员运行时同权限运行本工具。 |
-| 多实例混淆 | `--list` 拿 PID，再用 `--pid <pid>` 精确指定。 |
-| 写入失败 | 检查输出路径可写，或改用 `--stdout` 走管道。 |
-| 中文乱码 | 控制台运行是自动切到 UTF-8；重定向时输出本身就是 UTF-8 字节，外部工具需声明编码。 |
+| 全黑/全白 | `--json` 看 `unstable`、`nonblack_ratio`、`detail_ratio`；`--wait-ms 1500` 再试；确认不是独占全屏 |
+| 最小化截到旧画面 | 这是 `skip` 的设计（不打扰你）；要新帧用 `--minimized auto` |
+| 最小化怎么都截不到 | `--park` 或 `--minimized auto`；也确认编辑器确实渲染过一帧（刚启动就最小化没有缓存帧） |
+| 截错实例 | `--list --json` 拿 `pid`/`instance`，改用 `--pid` 或 `--index` |
+| 模块坐标不对 | `--modules` 看推断结果；布局特殊就写 `eggy-modules.ini`，或用 `--rect` 硬指定 |
+| 副屏/拔掉显示器黑屏 | `PrintWindow` 一般仍可用；不行时 `--park`（会把窗口临时挪到虚拟屏外再挪回） |
+| 找不到窗口 | `--list --all`；编辑器以管理员运行时要同权限运行 |
+| 中文乱码 | 控制台自动切 UTF-8；重定向时输出本身是 UTF-8 |
+| 录屏没有 mp4 | 装 ffmpeg 或把 `ffmpeg.exe` 放 exe 同目录；否则自动写 `.avi`，`video.path` 会指向那个 `.avi` |
+| `build.bat` 卡住不动 / 报"找不到批处理标签" | 脚本必须用 CRLF 换行（`.gitattributes` 已声明 `*.bat text eol=crlf`）；若被工具改成 LF，用 `cmd` 打开会死循环 |
+| `build.sh` 找不到 mingw 目标 | Linux/容器里优先 `x86_64-w64-mingw32-gcc`；Windows 用 `EGGY_GCC` 或把工具链放仓库同级 `mingw64/` |
 
 ## 项目结构
 
 ```
 eggy-shot/
 ├── src/
-│   ├── eggy_shot.c          # 主程序：Win32 枚举、捕获、轮询、CLI
-│   └── stb_image_write.c    # PNG 编码实现单元
-├── third_party/
-│   └── stb_image_write.h    # stb_image_write v1.16（公共领域 / MIT）
-├── skill/eggy-shot/         # AI 技能说明（SKILL.md，跨 Agent 兼容）
-├── .github/workflows/
-│   └── build.yml            # CI 构建 + Release
-├── build.bat / build.sh     # 构建脚本
-├── CONTRIBUTING.md          # 贡献指南
-├── LICENSE                  # MIT
-├── cover.png                # 仓库封面
+│   ├── es.h                 # 公共类型与接口
+│   ├── es_main.c            # CLI、输出格式、录屏循环、自检
+│   ├── es_capture.c         # 后端链、看门狗、画面质量判定
+│   ├── es_window.c          # 枚举/多实例/DPI/显示器/模块拆解/ini
+│   ├── es_image.c           # PNG/JPEG/BMP 编码
+│   ├── es_record.c          # AVI(MJPEG)、ffmpeg 管道、PNG 序列、帧流
+│   ├── es_util.c            # 分配/字符串/JSON/日志
+│   ├── es_build.c           # 单编译单元入口（只用于编译，include 上面 7 个）
+│   └── stb_image_write.c    # 编码实现单元
+├── third_party/stb_image_write.h
+├── skill/eggy-shot/SKILL.md # AI 技能说明（跨 Agent 兼容）
+├── eggy-modules.ini.example # 自定义模块表示例
+├── .github/workflows/build.yml
+├── build.bat / build.sh
 └── README.md
 ```
-
-## 贡献
-
-欢迎提交 Issue、文档改进、兼容性修复和测试。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-- 报告 Bug 或提出新功能 → [Issues](../../issues)
-- 提交代码或修复 → [Pull Requests](../../pulls)
 
 ## 许可、致谢与免责声明
 
@@ -292,7 +402,7 @@ eggy-shot/
 - `stb_image_write` by Sean Barrett：公共领域 / MIT 双许可（见 [third_party/stb_image_write.h](third_party/stb_image_write.h)）。
 - 灵感与需求来自蛋仔派对 UGC 编辑器 AI 跑测流程。
 
-> **免责声明**：`eggy-shot` 是社区维护的第三方工具，与蛋仔派对、网易及相关方无任何隶属、赞助或背书关系。工具调用了非公开文档化的窗口结构（`Win32Window` 子窗口），官方客户端升级后可能需要适配。截图功能仅用于开发、测试和个人学习目的，请遵守蛋仔派对的服务条款与相关法律法规。
+> **免责声明**：`eggy-shot` 是社区维护的第三方工具，与蛋仔派对、网易及相关方无任何隶属、赞助或背书关系。工具调用了非公开文档化的窗口结构（`Win32Window` 子窗口），官方客户端升级后可能需要适配。截图与录屏仅用于开发、测试和个人学习目的，请遵守蛋仔派对的服务条款与相关法律法规。
 
 ---
 
