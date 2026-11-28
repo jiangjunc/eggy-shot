@@ -3,7 +3,7 @@
 <p align="center"><b>蛋仔派对编辑器 · AI 跑测流程专用的 Windows 窗口截图 / 模块截图 / 录屏工具</b></p>
 
 <p align="center">
-  <img src="cover.png" alt="eggy-shot 封面" width="100%">
+  <img src="cover.webp" alt="eggy-shot 封面" width="100%">
 </p>
 
 <p align="center">
