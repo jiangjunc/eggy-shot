@@ -44,7 +44,7 @@
 #include "es_plat.h"
 #endif
 
-#define ES_VERSION "2.0.0"
+#define ES_VERSION "2.1.0"
 #define ES_MAX_DIM 16384
 #define ES_MAX_WAIT_MS 60000
 #define ES_MIN_POLL_MS 400

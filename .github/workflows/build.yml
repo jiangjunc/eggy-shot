@@ -32,7 +32,6 @@ jobs:
         run: |
           $exe = "build/eggy-shot.exe"
           $size = (Get-Item $exe).Length
-          "$size" | Set-Content -NoNewline build/size.txt
           "eggy-shot.exe = $size bytes ($([math]::Round($size/1024,1)) KB)" |
             Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
@@ -56,23 +55,113 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$staging/skill" | Out-Null
           Copy-Item skill/eggy-shot/SKILL.md "$staging/skill/" -Force
           Compress-Archive -Path "$staging/*" -DestinationPath dist/eggy-shot-windows-x64.zip -Force
-          $hash = (Get-FileHash dist/eggy-shot-windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  eggy-shot-windows-x64.zip" | Set-Content -NoNewline dist/SHA256SUMS.txt
 
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:
           name: eggy-shot-windows-x64
-          path: |
-            dist/eggy-shot-windows-x64.zip
-            dist/SHA256SUMS.txt
+          path: dist/eggy-shot-windows-x64.zip
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libx11-dev libxcomposite-dev libxext-dev libxrandr-dev
+
+      - name: Build (release, minimal size)
+        run: bash build.sh --release --linux
+
+      - name: Report size and timing
+        run: |
+          ls -l build/eggy-shot
+          echo "eggy-shot = $(stat -c%s build/eggy-shot) bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Self test + CLI smoke test
+        run: |
+          ./build/eggy-shot --version
+          ./build/eggy-shot --help | head -12
+          ./build/eggy-shot --self-test
+          # 无 X 显示的 runner 上 --list 应干净退出（无窗口返回 2），不算失败
+          ./build/eggy-shot --list --all | head -6 || true
+
+      - name: Package Linux release
+        run: |
+          staging=dist/eggy-shot-linux-x64
+          mkdir -p "$staging/skill"
+          cp build/eggy-shot "$staging/eggy-shot"
+          chmod +x "$staging/eggy-shot"
+          cp README.md LICENSE CHANGELOG.md eggy-modules.ini.example "$staging/"
+          cp skill/eggy-shot/SKILL.md "$staging/skill/"
+          tar -czf dist/eggy-shot-linux-x64.tar.gz -C dist eggy-shot-linux-x64
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eggy-shot-linux-x64
+          path: dist/eggy-shot-linux-x64.tar.gz
+
+  release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum eggy-shot-windows-x64.zip eggy-shot-linux-x64.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: eggy-shot ${{ github.ref_name }}
           fail_on_unmatched_files: true
+          body: |
+            ## 下载
+
+            | 平台 | 文件 |
+            | --- | --- |
+            | Windows 10 / 11 (x64) | `eggy-shot-windows-x64.zip` |
+            | Linux x64（X11 会话） | `eggy-shot-linux-x64.tar.gz` |
+
+            校验：`sha256sum -c SHA256SUMS.txt`（Windows 用 `Get-FileHash`）。
+
+            ## 使用
+
+            Windows：解压后直接运行 `eggy-shot.exe`。
+
+            Linux：
+
+            ```bash
+            tar -xzf eggy-shot-linux-x64.tar.gz
+            cd eggy-shot-linux-x64 && ./eggy-shot --list
+            ```
+
+            Linux 运行依赖：`libX11`、`libXcomposite`、`libXrandr`（Ubuntu/Debian：`sudo apt install libx11-6 libxcomposite1 libxrandr2`）。仅支持 X11 会话，原生 Wayland 不支持。
+
+            ## 快速上手
+
+            ```bash
+            eggy-shot --list                      # 列出编辑器实例
+            eggy-shot --modules                   # 看模块拆解
+            eggy-shot --region viewport -o a.png  # 只截游戏视窗
+            eggy-shot --pid 1234 --region left -o b.png
+            eggy-shot --record a.avi --fps 15 --duration 10
+            ```
           files: |
             dist/eggy-shot-windows-x64.zip
+            dist/eggy-shot-linux-x64.tar.gz
             dist/SHA256SUMS.txt

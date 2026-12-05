@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.1.0
+
+跨平台：同一份源码，Windows 走 GDI/DWM，Linux 走 X11；CLI、模块、录屏、JSON 契约两端完全一致。
+
+### 新增
+
+- **Linux X11 原生支持**：`bash build.sh` 在 Linux 上直接产出 `build/eggy-shot`，不再需要 Wine/MinGW 交叉编译。
+- `src/es_plat.h` + `src/es_compat_linux.c`：把便携模块用到的 Win32 类型与宏映射到 POSIX，补齐 UTF-8↔宽字符、`_wfopen`、文件属性、临时目录、`/proc/self/exe`、时钟与 argv；Windows 分支保持原样（`es.h` 按 `_WIN32` 分流）。
+- `src/es_window_x11.c`：基于 `_NET_CLIENT_LIST` / `_NET_WM_PID` / `WM_CLASS` / `_NET_WM_NAME` 的窗口枚举；自动把编辑器主窗内最大的 GL 子窗口（`u5_online_*`）识别为 `viewport`；内置模块拆解与 `eggy-modules.ini` 语义和 Windows 版一致。
+- `src/es_capture_x11.c`：四级后端链 —— `XGetImage` 直读客户窗/GL 子窗（**被别的窗口压住也能取到内容**）→ `XCompositeNameWindowPixmap`（有合成器时）→ root 屏幕抓取（按堆叠序判定遮挡）→ `XMapWindow`→抓帧→`XIconifyWindow` 的最小化恢复；沿用同一套画面就绪判定（非黑/非白比例 + 局部对比度 + 颜色分集度）。
+- 多屏与 DPI：按 `XRRGetMonitors` 归显示器，DPI 读根窗口 `Xft.dpi`（缺省 96），所有矩形均为物理像素。
+- `build.sh` 支持 `--linux` / `--win` 显式选择目标，Linux 分支自动检测系统 gcc 与 X11 库。
+- CI 增加 Ubuntu 构建与 Linux 发行包，Release 同时产出 Windows 与 Linux 两个压缩包及 SHA256 校验。
+
+### 变更
+
+- 进程名默认值 `client` 两端通用（Linux 取 `/proc/<pid>/exe` 的 basename 并去掉 `.exe`）。
+- 最小化策略在 Linux 上的语义：`skip` 仅在存在合成器缓存帧时有效；无合成器时会明确提示改用 `--minimized restore`。
+
+### 已知限制
+
+- Linux 仅支持 X11 会话（Xorg / KWin X11）；原生 Wayland 不支持。
+- Windows 侧行为与 v2.0.0 保持不变，本次未在该平台上做回归构建验证（CI 会构建并在 Release 中产出 exe）。
+
 ## v2.0.0
 
 从"能截一张图"升级为"任意窗口状态下可截任意模块、可录屏、可批量、永不卡死"的完整工具。
