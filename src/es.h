@@ -11,6 +11,7 @@
 #ifndef ES_H
 #define ES_H
 
+#ifdef _WIN32
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
@@ -36,6 +37,12 @@
 #include <string.h>
 #include <wchar.h>
 #include <wctype.h>
+
+#define ES_DIRSEP L'\\'
+#define ES_DIRSEP_STR L"\\"
+#else
+#include "es_plat.h"
+#endif
 
 #define ES_VERSION "2.0.0"
 #define ES_MAX_DIM 16384

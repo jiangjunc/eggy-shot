@@ -1,6 +1,6 @@
 <h1 align="center">eggy-shot</h1>
 
-<p align="center"><b>蛋仔派对编辑器 · AI 跑测流程专用的 Windows 窗口截图 / 模块截图 / 录屏工具</b></p>
+<p align="center"><b>蛋仔派对编辑器 · AI 跑测流程专用的窗口截图 / 模块截图 / 录屏工具（Windows + Linux X11）</b></p>
 
 <p align="center">
   <img src="cover.webp" alt="eggy-shot 封面" width="100%">
@@ -9,13 +9,13 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-v2.0.0-FFB6C1?logo=git&logoColor=white" alt="v2.0.0">
   <a href=".github/workflows/build.yml"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white" alt="GitHub Actions"></a>
-  <a href="#环境要求"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white" alt="Windows 10/11"></a>
+  <a href="#环境要求"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20X11-0078D6" alt="Windows 10/11 | Linux X11"></a>
   <a href="#构建"><img src="https://img.shields.io/badge/language-C11-A8B9CC?logo=c&logoColor=white" alt="C11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT License"></a>
   <a href="#构建"><img src="https://img.shields.io/badge/exe-%E7%BA%A687KB-6f42c1" alt="about 87 KB"></a>
 </p>
 
-> 直接在 Windows 窗口层取画面：编辑器最小化、被别的窗口压住、被置顶工具挡住、放在副屏/虚拟屏上，都能**不打断你当前工作**地拿到干净截图；也能只截"左侧面板""属性面板""底部时间轴"这类单个模块，还能把这些模块录成视频。
+> 直接在窗口层取画面：编辑器最小化、被别的窗口压住、被置顶工具挡住、放在副屏/虚拟屏上，都能**不打断你当前工作**地拿到干净截图；也能只截"左侧面板""属性面板""底部时间轴"这类单个模块，还能把这些模块录成视频。Windows 走 GDI/DWM，Linux 走 X11（XGetImage / XComposite）。
 
 <details>
 <summary><b>目录</b>（点击展开 / 收起）</summary>
@@ -88,19 +88,31 @@
 
 ## 环境要求
 
-- **Windows 10 / 11**（依赖 DWM 合成；Windows 8.1 理论可用但未测试）
-- **编辑器进程**：默认 `client.exe`
-- **构建**（仅源码构建需要）：MinGW-w64 GCC（MSYS2 / WinLibs 均可）
+- **Windows 10 / 11**（依赖 DWM 合成；Windows 8.1 理论可用但未测试）或 **Linux（X11 会话）**
+- **编辑器进程**：Windows 默认 `client.exe`，Linux 默认 `client`
+- **Linux 运行依赖**：X11 会话（Xorg / KWin X11；原生 Wayland 暂不支持）、`libX11`、`libXcomposite`、`libXrandr`
+- **构建**（仅源码构建需要）：Windows 用 MinGW-w64 GCC；Linux 用系统 gcc + X11 开发包
+- **录屏 mp4**（可选）：`ffmpeg` 在 PATH 中；没有则自动回落原生 MJPEG `.avi`
 
 ## 构建
 
 ```bash
-bash build.sh              # 快速构建（单编译单元）
+bash build.sh              # 本机原生构建（Linux 产出 build/eggy-shot）
 bash build.sh --release    # 发布构建（最小体积）
-bash build.sh --split      # 逐文件编译（查单文件警告）
+bash build.sh --linux      # 强制 Linux 原生构建
+bash build.sh --win        # 强制 Windows（MinGW）构建
+bash build.sh --split      # 逐文件编译（仅 Windows，查单文件警告）
 bash build.sh --clean      # 清理
 bash build.sh --test       # 构建后自检
 ```
+
+Linux 依赖（Debian/Ubuntu）：
+
+```bash
+sudo apt install build-essential libx11-dev libxcomposite-dev libxext-dev libxrandr-dev
+```
+
+Linux 上 `build.sh` 默认做原生 X11 构建；检测到 `x86_64-w64-mingw32-gcc` 时也会自动走 Windows 交叉编译，可用 `--linux` / `--win` 显式指定。
 
 ```bat
 build.bat
@@ -109,7 +121,7 @@ build.bat --split
 build.bat --clean
 ```
 
-产物：`build/eggy-shot.exe`，脚本会打印**编译耗时与体积**。
+产物：Windows 为 `build/eggy-shot.exe`，Linux 为 `build/eggy-shot`；脚本会打印**编译耗时与体积**。
 
 `gcc` 探测顺序：`EGGY_GCC` 环境变量 → 仓库同级的 `mingw64/bin` → PATH → WinGet/WinLibs → MSYS2。所以把便携工具链解压到 `F:\mingw64`（与 `F:\eggy-shot` 同级）就能直接编译，不必改 PATH：
 
@@ -361,6 +373,25 @@ EnumWindows（进程名 / PID / 标题 / 前台过滤）
 - **看门狗**：`PrintWindow` 是同步 `SendMessage`，目标假死会连带卡死调用方；工作线程 + `WaitForSingleObject` 超时把这种卡死限制在"一次尝试"内，最多放弃 3 个线程后直接报 `CAPTURE_TIMEOUT`；
 - **最小化**：默认只用 DWM 保留的最后一帧（`--minimized skip`），画面是"最小化前的样子"。要最新帧必须显式 `auto/restore`（`SW_SHOWNOACTIVATE` 方式还原，不抢前台焦点）。
 
+Linux（X11）实现要点：
+
+```
+读取 _NET_CLIENT_LIST（_NET_WM_PID / WM_CLASS / _NET_WM_NAME）
+   └─ 找主窗内最大的 GL 子窗口（u5_online_* 标题）→ 视窗矩形
+        └─ 模块拆解（同一套内置推断 + eggy-modules.ini）
+             └─ 后端链（同步执行，无额外线程）
+                1 x11-window      XGetImage(客户窗/GL 子窗)；X 服务器保留窗口内容，被遮挡也能取
+                2 x11-composite   XCompositeNameWindowPixmap(frame)；有合成器时可用（最小化/离屏）
+                3 x11-screen      XGetImage(root)；仅当窗口可见且经堆叠序判定无遮挡
+                4 x11-restore     --minimized restore：XMapWindow → 抓帧 → XIconifyWindow 还原
+```
+
+- **窗口识别**：Linux 版编辑器把整体 UI 画在 WM 客户窗里，3D 场景是一个独立子窗口（`u5_online_*`，约 1013×867），所以 `viewport` 直接取该子窗矩形，`left/right/top/bottom` 由客户区与视窗差集得出；
+- **遮挡**：不依赖合成器。Xorg 会保留每个窗口的内容，`XGetImage` 在别的窗口压住时仍能拿到本窗口画面；`x11-composite` 只在检测到 `_NET_WM_CM_S0`（合成器）或 `XComposite` 可用时才加入候选；
+- **最小化**：默认 `skip` 只尝试窗口/合成缓存；`restore` 通过 `XMapWindow` 短暂恢复、截完调用 `XIconifyWindow` 还原（可能与窗口管理器策略相关，不保证不闪一下）；
+- **DPR**：优先读根窗口 `Xft.dpi` 资源，缺省 96；所有矩形都是物理像素；
+- **进程名**：取 `/proc/<pid>/exe` 的 basename，自动去掉 `.exe`，所以 Windows 的 `client.exe` 与 Linux 的 `client` 共用默认值。
+
 ## 故障排查
 
 | 症状 | 排查步骤 |
@@ -373,6 +404,10 @@ EnumWindows（进程名 / PID / 标题 / 前台过滤）
 | 副屏/拔掉显示器黑屏 | `PrintWindow` 一般仍可用；不行时 `--park`（会把窗口临时挪到虚拟屏外再挪回） |
 | 找不到窗口 | `--list --all`；编辑器以管理员运行时要同权限运行 |
 | 中文乱码 | 控制台自动切 UTF-8；重定向时输出本身是 UTF-8 |
+| Linux 报 `cannot open X display` | 确认 `DISPLAY`/`XAUTHORITY` 指向当前 X11 会话（`echo $DISPLAY`），不要从纯 SSH 无图形转发环境运行 |
+| Linux 窗口列表为空 | 编辑器需在 X11 会话下（原生 Wayland 不支持）；`--list --all` 检查是否有 `_NET_WM_PID`；必要时 `--pid` 精确指定 |
+| Linux 截到旧/黑画面 | 先 `--json` 看 `method`：`x11-window` 失败时通常是窗口刚重建；加 `--wait-ms 1500`；最小化窗口请用 `--minimized restore` |
+| Linux 缩略/合成后端缺失 | 无合成器（`xprop -root _NET_WM_CM_S0` 为空）时 `x11-composite` 自动跳过，属于预期 |
 | 录屏没有 mp4 | 装 ffmpeg 或把 `ffmpeg.exe` 放 exe 同目录；否则自动写 `.avi`，`video.path` 会指向那个 `.avi` |
 | `build.bat` 卡住不动 / 报"找不到批处理标签" | 脚本必须用 CRLF 换行（`.gitattributes` 已声明 `*.bat text eol=crlf`）；若被工具改成 LF，用 `cmd` 打开会死循环 |
 | `build.sh` 找不到 mingw 目标 | Linux/容器里优先 `x86_64-w64-mingw32-gcc`；Windows 用 `EGGY_GCC` 或把工具链放仓库同级 `mingw64/` |
@@ -384,8 +419,12 @@ eggy-shot/
 ├── src/
 │   ├── es.h                 # 公共类型与接口
 │   ├── es_main.c            # CLI、输出格式、录屏循环、自检
-│   ├── es_capture.c         # 后端链、看门狗、画面质量判定
-│   ├── es_window.c          # 枚举/多实例/DPI/显示器/模块拆解/ini
+│   ├── es_capture.c         # Windows 后端链、看门狗、画面质量判定
+│   ├── es_window.c          # Windows 枚举/多实例/DPI/显示器/模块拆解/ini
+│   ├── es_window_x11.c      # Linux X11 枚举/几何/视窗识别/模块拆解/ini
+│   ├── es_capture_x11.c     # Linux X11 后端链（window/composite/screen/restore）
+│   ├── es_plat.h            # Linux 侧 Win32 类型与宏的兼容层
+│   ├── es_compat_linux.c    # UTF-8/宽字符、文件、时间、argv 等兼容实现
 │   ├── es_image.c           # PNG/JPEG/BMP 编码
 │   ├── es_record.c          # AVI(MJPEG)、ffmpeg 管道、PNG 序列、帧流
 │   ├── es_util.c            # 分配/字符串/JSON/日志

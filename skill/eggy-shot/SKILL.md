@@ -6,7 +6,7 @@ whenToUse: 在蛋仔派对编辑器的跑测与视觉验证流程中需要截图
 
 # eggy-shot
 
-`eggy-shot` 是系统窗口层截图/录屏工具。它优先捕获 `client.exe` Qt 主窗口中的 `Win32Window` 中央渲染子窗口，也支持按模块、按任意矩形取画面，适合 AI 开发和自动跑测。
+`eggy-shot` 是系统窗口层截图/录屏工具。Windows 下优先捕获 `client.exe` Qt 主窗口中的 `Win32Window` 中央渲染子窗口；Linux（X11）下捕获编辑器主窗内最大的 GL 子窗口（标题 `u5_online_*`）。也支持按模块、按任意矩形取画面，适合 AI 开发和自动跑测。
 
 ## 快速参考
 
@@ -53,11 +53,13 @@ eggy-shot [选项]
 
 ## 行为要点
 
-- **无感**：默认路径不恢复窗口、不改位置、不抢焦点；窗口最小化时只读 DWM 保留的缓存帧（整窗取回后裁掉标题栏，画面与正常状态对齐）。
-- **模块化**：区域统一用主窗客户区坐标；区域落在游戏视窗内时直截 `Win32Window` 子窗口，否则截主窗再裁剪。没有 `Win32Window` 的普通窗口按客户区比例估算 `viewport` 与四周面板（`--modules` 标为"估算视窗"，`source` 仍为 `builtin`）。
+- **无感**：默认路径不恢复窗口、不改位置、不抢焦点；Windows 最小化时只读 DWM 保留的缓存帧（整窗取回后裁掉标题栏，画面与正常状态对齐）。
+- **Linux（X11）**：不依赖合成器，`XGetImage` 直接读客户窗/GL 子窗（被别的窗口压住也能取到内容）；检测到合成器时追加 `x11-composite` 后端。窗口最小化时默认 `skip` 只试缓存，`--minimized restore` 才会 `XMapWindow` 恢复、截完 `XIconifyWindow` 还原。原生 Wayland 会话不支持。
+- **模块化**：区域统一用主窗客户区坐标；区域落在游戏视窗内时直截渲染子窗口（Windows `Win32Window` / Linux `u5_online_*`），否则截主窗再裁剪。没有渲染子窗口的普通窗口按客户区比例估算 `viewport` 与四周面板（`--modules` 标为"估算视窗"，`source` 仍为 `builtin`）。
 - **多实例**：`--list` 拿 `pid` 与 `instance`（0 起，与 `--index`、`--multi` 文件名同一套序号）；`--index`/`--pid`/`--active` 精确指定；`--multi` 批量。
 - **就绪判定**：颜色分布 + 边缘密度 + 非黑/非白比例，纯色加载帧会标 `unstable`。
-- **看门狗**：每个后端独立线程 + 超时，编辑器假死不会把工具拖死。
+- **看门狗**：Windows 每个后端独立线程 + 超时，编辑器假死不会把工具拖死；Linux 的 X11 请求由 X 服务器独立响应，后端同步执行、按 `--wait-ms` 预算轮询。
+- **进程名**：Linux 取 `/proc/<pid>/exe` 的 basename 并去掉 `.exe`，默认 `client` 同时适配两端。
 
 ## 建议工作流
 

@@ -3,7 +3,12 @@
  * menu and the built-in self test.
  */
 #include "es.h"
+#ifdef _WIN32
 #include <conio.h>
+#endif
+#ifndef _WIN32
+#include <locale.h>
+#endif
 
 typedef struct {
     WCHAR process[64];
@@ -51,28 +56,48 @@ typedef struct {
 
 /* ---------------------------------------------------------------- console */
 
+static void free_argv(LPWSTR *argv)
+{
+#ifdef _WIN32
+    LocalFree(argv);
+#else
+    es_argv_free(argv);
+#endif
+}
+
 static BOOL stdout_is_console(void)
 {
+#ifdef _WIN32
     DWORD mode;
     return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != 0;
+#else
+    return es_stdout_is_tty();
+#endif
 }
 
 static BOOL stdin_is_console(void)
 {
+#ifdef _WIN32
     DWORD mode;
     return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+#else
+    return es_stdin_is_tty();
+#endif
 }
 
 static void init_console(void)
 {
+#ifdef _WIN32
     if (stdout_is_console()) {
         SetConsoleOutputCP(CP_UTF8);
         SetConsoleCP(CP_UTF8);
     }
+#endif
 }
 
 static void enable_dpi_awareness(void)
 {
+#ifdef _WIN32
     typedef BOOL(WINAPI * SetDpiCtxFn)(HANDLE);
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     SetDpiCtxFn set_ctx = NULL;
@@ -81,6 +106,7 @@ static void enable_dpi_awareness(void)
                                                       "SetProcessDpiAwarenessContext");
     if (set_ctx && set_ctx((HANDLE)(LONG_PTR)-4)) return; /* PMv2 */
     SetProcessDPIAware();
+#endif
 }
 
 /* ------------------------------------------------------------------- help */
@@ -518,8 +544,9 @@ static void resolve_region(const Options *options, const EsWindow *w, RECT *out,
     if (options->region_set && es_region_lookup(w, options->region, out, detail))
         return;
     if (options->region_set && !options->quiet) {
-        fprintf(stderr, "eggy-shot: 模块 \"%ls\" 不存在，退回视窗/客户区；用 --modules 查看可用模块\n",
-                options->region);
+        fputs("eggy-shot: 模块 \"", stderr);
+        es_fprint_w(stderr, options->region);
+        fputs("\" 不存在，退回视窗/客户区；用 --modules 查看可用模块\n", stderr);
     }
     if (w->has_viewport && w->viewport.right > w->viewport.left &&
         w->viewport.bottom > w->viewport.top) {
@@ -992,7 +1019,7 @@ static int run_multi(const Options *options, const EsWindowList *list)
             continue;
         }
         make_name(name, MAX_PATH * 2, w, options, L"png", TRUE);
-        _snwprintf(path, MAX_PATH * 3, L"%s\\%s", options->out_dir, name);
+        _snwprintf(path, MAX_PATH * 3, L"%s" ES_DIRSEP_STR L"%s", options->out_dir, name);
         path[MAX_PATH * 3 - 1] = 0;
         if (!es_write_image(&frame->img, path, &format)) {
             failed++;
@@ -1114,7 +1141,7 @@ static int run_interactive(const Options *options)
         resolve_region(&local, &list.items[choice], &region, &detail);
         if (line[0] && line[0] == L'2') {
             local.record = TRUE;
-            wcsncpy(local.record_path, L"shots\\recording.avi", MAX_PATH * 2 - 1);
+            wcsncpy(local.record_path, L"shots" ES_DIRSEP_STR L"recording.avi", MAX_PATH * 2 - 1);
             local.record_path[MAX_PATH * 2 - 1] = 0;
             CreateDirectoryW(L"shots", NULL);
             result = run_record(&local, &list.items[choice], region);
@@ -1222,7 +1249,7 @@ static int run_self_test(void)
             unsigned char header[12] = {0};
             long size = 0;
             if (file) {
-                fread(header, 1, 12, file);
+                if (fread(header, 1, 12, file) != 12) { /* keep going */ }
                 fseek(file, 0, SEEK_END);
                 size = ftell(file);
                 fclose(file);
@@ -1269,41 +1296,47 @@ int main(int argc, char **argv)
     const EsWindow *pick = NULL;
     WCHAR default_process[64] = L"client";
     int result = ES_OK;
-    (void)argc;
-    (void)argv;
 
+#ifndef _WIN32
+    setlocale(LC_ALL, "");
+#endif
     enable_dpi_awareness();
     init_console();
 
+#ifdef _WIN32
     wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+#else
+    wargv = es_argv_from_utf8(argc, argv);
+    wargc = argc;
+#endif
     if (!wargv) {
         print_usage_hint();
         return ES_ERR_ARGS;
     }
     if (parse_options(wargc, wargv, &options) != 0) {
-        LocalFree(wargv);
+        free_argv(wargv);
         return ES_ERR_ARGS;
     }
     if (options.help) {
         print_help();
-        LocalFree(wargv);
+        free_argv(wargv);
         return ES_OK;
     }
     if (options.version) {
         printf("eggy-shot %s\n", ES_VERSION);
-        LocalFree(wargv);
+        free_argv(wargv);
         return ES_OK;
     }
     if (options.self_test) {
         result = run_self_test();
         es_capture_cleanup();
-        LocalFree(wargv);
+        free_argv(wargv);
         return result;
     }
     if (options.interactive || (wargc == 1 && stdout_is_console())) {
         result = run_interactive(&options);
         es_capture_cleanup();
-        LocalFree(wargv);
+        free_argv(wargv);
         return result;
     }
 
@@ -1367,6 +1400,6 @@ int main(int argc, char **argv)
 
     es_window_list_free(&list);
     es_capture_cleanup();
-    LocalFree(wargv);
+    free_argv(wargv);
     return result;
 }

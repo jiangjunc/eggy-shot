@@ -250,6 +250,7 @@ static int avi_close(EsRecorder *rec)
 
 static BOOL find_ffmpeg(WCHAR *out, size_t cap)
 {
+#ifdef _WIN32
     WCHAR exe_dir[MAX_PATH];
     WCHAR candidate[MAX_PATH * 2];
     WCHAR found[MAX_PATH];
@@ -274,6 +275,28 @@ static BOOL find_ffmpeg(WCHAR *out, size_t cap)
         }
     }
     return FALSE;
+#else
+    const char *path = getenv("PATH");
+    char buffer[4088];
+    char exe[4096];
+    if (!path) return FALSE;
+    while (*path) {
+        const char *colon = strchr(path, ':');
+        size_t len = colon ? (size_t)(colon - path) : strlen(path);
+        if (len > 0 && len < sizeof(buffer) - 12) {
+            memcpy(buffer, path, len);
+            buffer[len] = 0;
+            snprintf(exe, sizeof(exe), "%s/ffmpeg", buffer);
+            if (access(exe, X_OK) == 0) {
+                es_utf8_to_wide(CP_UTF8, 0, exe, -1, out, (int)cap);
+                return TRUE;
+            }
+        }
+        if (!colon) break;
+        path = colon + 1;
+    }
+    return FALSE;
+#endif
 }
 
 static FILE *open_ffmpeg_pipe(const WCHAR *ffmpeg, const WCHAR *output, int width,
@@ -297,7 +320,7 @@ static FILE *open_ffmpeg_pipe(const WCHAR *ffmpeg, const WCHAR *output, int widt
 static void replace_extension(WCHAR *path, const WCHAR *extension)
 {
     WCHAR *dot = wcsrchr(path, L'.');
-    WCHAR *slash = wcsrchr(path, L'\\');
+    WCHAR *slash = wcsrchr(path, ES_DIRSEP);
     if (dot && (!slash || dot > slash)) *dot = 0;
     wcsncat(path, extension, MAX_PATH * 2 - wcslen(path) - 1);
 }
@@ -395,7 +418,7 @@ static int png_sequence_add(EsRecorder *rec, const EsImage *img)
 {
     WCHAR path[MAX_PATH * 3];
     int written;
-    _snwprintf(path, MAX_PATH * 3, L"%s\\frame-%06d.png", rec->dir,
+    _snwprintf(path, MAX_PATH * 3, L"%s" ES_DIRSEP_STR L"frame-%06d.png", rec->dir,
                rec->frames + 1);
     path[MAX_PATH * 3 - 1] = 0;
     written = es_write_image(img, path, NULL);
